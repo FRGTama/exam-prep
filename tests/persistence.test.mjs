@@ -99,3 +99,53 @@ test('Invalid input fails before saving anything', async t => {
   assert.equal(blobs.size,0)
   assert.equal((await s.change({course:{...newCourse(),current:2}})).status,400)
 })
+
+test('Upload uses known-length bytes, recovers from a partial R2 write and removes SQLite parts', async t => {
+  const {session,env,blobs,sqlite} = runtime(t)
+  const user = session('one')
+  const put = env.BUCKET.put
+  let binary = false
+  env.BUCKET.put = async (key, data) => {
+    if (key.endsWith('/pages')) throw new Error('storage offline')
+    binary = data instanceof ArrayBuffer
+    await put(key, data)
+  }
+  const text = 'Đại học 📚 '.repeat(41000)
+  const doc = await user.upload(new File([text], 'Giáo trình.txt'))
+  assert.equal(binary,true)
+  assert.equal(blobs.size,0)
+  const count = () => sqlite.prepare('SELECT count(*) AS n FROM document_parts').get().n
+  assert.ok(count() > 2)
+  const later = session('one')
+  assert.equal(await (await later.read(doc.id)).text(),text)
+  assert.match((await read(later.read(doc.id,1))).text,/Đại học 📚/)
+  assert.equal((await session('two').read(doc.id,1)).status,404)
+  assert.equal((await session('two').remove(doc.id)).status,404)
+  const course = await read(later.change({course:newCourse(doc)}))
+  assert.equal((await later.remove(doc.id)).status,409)
+  await read(later.change({remove:course.id,revision:course.revision}))
+  await read(later.remove(doc.id))
+  assert.equal(count(),0)
+})
+
+test('Missing bucket and failed D1 batch never create an incomplete document', async t => {
+  const {session,env,sqlite}=runtime(t)
+  delete env.BUCKET
+  const user=session('one')
+  const file=new File(['Deep learning'], 'notes.txt')
+  const ok=await user.upload(file)
+  assert.equal(await (await user.read(ok.id)).text(),'Deep learning')
+  await read(user.remove(ok.id))
+  sqlite.exec("CREATE TRIGGER fail_pages BEFORE INSERT ON document_parts WHEN NEW.kind = 'pages' BEGIN SELECT RAISE(ABORT, 'offline'); END")
+  await assert.rejects(user.upload(file),/DOC-DB/)
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM documents').get().n,0)
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM document_parts').get().n,0)
+})
+
+test('Failed metadata insert cleans up both uploaded objects', async t => {
+  const {session,sqlite,blobs}=runtime(t)
+  sqlite.exec("CREATE TRIGGER fail_metadata BEFORE INSERT ON documents BEGIN SELECT RAISE(ABORT, 'offline'); END")
+  await assert.rejects(session('one').upload(new File(['Lecture notes'],'class.md')),/DOC-DB/)
+  assert.equal(blobs.size,0)
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM documents').get().n,0)
+})

@@ -11,10 +11,11 @@ npm ci
 node scripts/local-setup.mjs
 npm run build
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0001_luma.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0002_document_parts.sql
 npm run dev
 ```
 
-Apply the initial migration once per new local database. The dev server reloads edits. Run `npx tsc --noEmit` and `node --test tests/*.mjs` for type checks and regression tests. The tests use real in-memory SQLite, simulated R2 and identity, and a mock model. Development has one local test identity. Keep it on loopback. The production build requires trusted Sites identity headers and must be served behind the Sites gateway. Do not trust client-supplied headers on another host.
+Apply each migration once in order. Existing databases need only pending migrations. The dev server reloads edits. Run `npx tsc --noEmit` and `node --test tests/*.mjs` for type checks and regression tests. The tests use real in-memory SQLite, simulated R2 and identity, and a mock model. Development has one local test identity. Keep it on loopback. The production build requires trusted Sites identity headers and must be served behind the Sites gateway. Do not trust client-supplied headers on another host.
 
 ## Use
 
@@ -26,6 +27,6 @@ Apply the initial migration once per new local database. The dev server reloads 
 ## Architecture
 
 - The private Sites gateway identifies visitors. First access creates a profile. D1 persists project names, prompts and versioned courses with bookmarks, slide history, chats and attempts. Stale revisions return HTTP 409. Each serialized course is limited to 1.6 MB.
-- The document service stores originals and extracted text in a private R2 bucket. Download, deletion and retrieval are scoped to the authenticated owner.
+- The document service stores originals and extracted text in a private R2 bucket. If an R2 write fails, D1 can store up to 4 MiB of combined original and serialized text per document in a single atomic batch. Download, deletion and retrieval are scoped to the authenticated owner. Existing R2 documents still require R2 for reads.
 - The dedicated /api/proxy endpoint runs in the same Worker as the workspace. TutorProxy alone handles model calls. It forwards selected text, learning settings, recent mistakes and relevant conversation to the model provider using the browser user's AI authorization. It validates structured output and resolves cited excerpt IDs. No upstream tokens are saved in D1 or R2. Do not enable request-header logging.
 - To publish from a separate ChatGPT Sites project, replace the local placeholder in .openai/hosting.json with your registered project ID. Retain DB and BUCKET bindings and ensure the migration directory is packaged. Production identity and credentials are supplied by Sites. No private site IDs, personal source documents, production credentials or student histories ship with this repository.

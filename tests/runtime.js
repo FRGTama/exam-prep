@@ -67,6 +67,7 @@ function localDatabase(sqlite) {
 
 export function runtime(t) {
   const sqlite = new DatabaseSync(':memory:')
+  sqlite.exec('PRAGMA foreign_keys = ON')
   t.after(() => sqlite.close())
   const blobs = new Map()
   const env = {
@@ -112,5 +113,5 @@ export function runtime(t) {
       }
     }
   }
-  return { session, blobs }
+  return { session, blobs, env, sqlite }
 }

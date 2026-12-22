@@ -1,10 +1,23 @@
 import { env } from 'cloudflare:workers'
+import { DocumentParts, sqlitePrefix } from './document-parts'
 import { demoPages } from '@/lib/seed'
 import { checkPages, fileExtension, maxSourceBytes, SourceError } from '@/lib/source-limits'
 import type { Doc } from '@/lib/types'
 
 const noCache = {'Cache-Control':'private, no-store'}
 const missing = () => Response.json({error:'Không tìm thấy tài liệu.'}, {status:404, headers:noCache})
+
+// Never log document text, object keys, filenames, headers or raw provider messages.
+export function storageFault(error: unknown) {
+  const message = error instanceof Error ? error.message : ''
+  if (/undefined|null/i.test(message)) return 'binding-or-value'
+  if (/length|stream|buffer/i.test(message)) return 'body'
+  if (/quota|limit|too large/i.test(message)) return 'limit'
+  if (/denied|unauthorized|forbidden/i.test(message)) return 'access'
+  if (/constraint|no such table/i.test(message)) return 'schema'
+  if (/timeout|network/i.test(message)) return 'network'
+  return error instanceof TypeError ? 'type' : 'unknown'
+}
 
 export class SourceStore {
   constructor(private readonly user: string) {}
@@ -26,6 +39,10 @@ export class SourceStore {
       return demoPages[id]
     }
     await this.find(id)
+    if (id.startsWith(sqlitePrefix)) {
+      const bytes = await new DocumentParts(this.user, id).load('pages')
+      return JSON.parse(bytes.toString('utf8'))
+    }
     const obj = await env.BUCKET.get(this.key(id) + '/pages')
     if (!obj) throw missing()
     return obj.json<string[]>()
@@ -39,6 +56,10 @@ export class SourceStore {
     const name = demo ? id + '.txt' : (await this.find(id)).name
     headers.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(name).replace(/'/g,'%27'))
     if (demo) return new Response((await this.read(id)).join('\n\n'), {headers})
+    if (id.startsWith(sqlitePrefix)) {
+      const bytes = await new DocumentParts(this.user, id).load('original')
+      return new Response(new Uint8Array(bytes), {headers})
+    }
     const obj = await env.BUCKET.get(this.key(id) + '/original')
     if (!obj) throw missing()
     return new Response(obj.body, {headers})
@@ -63,16 +84,42 @@ export class SourceStore {
     checkPages(pages)
     const doc: Doc = {id:crypto.randomUUID(),name,pages:pages.length,size:file.size,created:Date.now()}
     const key = this.key(doc.id)
+    const record = () => env.DB.prepare(
+      'INSERT INTO documents (owner,id,name,pages,size,created) VALUES (?,?,?,?,?,?)'
+    ).bind(this.user, doc.id, doc.name, doc.pages, doc.size, doc.created)
+    // Use bytes with an explicit length, independent of multipart File stream support.
+    const original = await file.arrayBuffer()
+    const text = JSON.stringify(pages)
+    let stage = 'original'
+    let fallback = false
     try {
-      await env.BUCKET.put(key + '/original', file)
-      await env.BUCKET.put(key + '/pages', JSON.stringify(pages))
-      await env.DB.prepare('INSERT INTO documents (owner,id,name,pages,size,created) VALUES (?,?,?,?,?,?)')
-        .bind(this.user, doc.id, doc.name, doc.pages, doc.size, doc.created).run()
+      await env.BUCKET.put(key + '/original', original)
+      stage = 'pages'
+      await env.BUCKET.put(key + '/pages', text)
     } catch (error) {
-      await env.BUCKET.delete([key + '/original', key + '/pages']).catch(() => {})
-      throw error
+      console.warn('files.r2.write', stage, storageFault(error))
+      await this.cleanup(key)
+      doc.id = sqlitePrefix + doc.id
+      fallback = true
+    }
+    try {
+      if (fallback) await new DocumentParts(this.user, doc.id).save(record(), original, text)
+      else await record().run()
+    } catch (error) {
+      if (error instanceof Response) throw error
+      console.error('files.db.write', fallback ? 'parts' : 'record', storageFault(error))
+      if (!fallback) await this.cleanup(key)
+      throw Response.json({error:'Chưa lưu được tài liệu vào cơ sở dữ liệu. Vui lòng thử lại. (DOC-DB)'}, {status:503})
     }
     return doc
+  }
+
+  private async cleanup(key: string) {
+    try {
+      await env.BUCKET.delete([key + '/original', key + '/pages'])
+    } catch (error) {
+      console.warn('files.r2.cleanup', storageFault(error))
+    }
   }
 
   async remove(id: string) {
@@ -84,8 +131,8 @@ export class SourceStore {
     if (!result.meta.changes) {
       throw Response.json({error:'Tài liệu đang được dùng trong bài giảng. Hãy gỡ liên kết trước khi xóa.'}, {status:409})
     }
-    const key = this.key(id)
-    await env.BUCKET.delete([key + '/original',key + '/pages'])
+    // SQLite parts are deleted by the foreign key cascade.
+    if (!id.startsWith(sqlitePrefix)) await this.cleanup(this.key(id))
   }
 }
 

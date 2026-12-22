@@ -1,5 +1,5 @@
 import { owner } from '@/server/auth'
-import { SourceStore } from '@/server/files'
+import { SourceStore, storageFault } from '@/server/files'
 import { SourceError } from '@/lib/source-limits'
 
 export const dynamic = 'force-dynamic'
@@ -26,7 +26,10 @@ async function handle(request: Request) {
   } catch (err) {
     if (err instanceof Response) return err
     if (err instanceof SourceError) return json({error:err.message},400)
-    return json({error:'Không thể truy cập kho tài liệu. Hãy thử lại sau.'},500)
+    console.error('files.request', request.method, storageFault(err))
+    return json({error:request.method === 'POST'
+      ? 'Không xử lý được dữ liệu tải lên. Hãy tải lại trang rồi thử lại. (DOC-UP)'
+      : 'Không thể truy cập tài liệu. Vui lòng thử lại. (DOC-READ)'},500)
   }
 }
 
