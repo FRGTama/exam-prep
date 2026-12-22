@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { compileFunction } from 'node:vm'
 import ts from 'typescript'
 
@@ -81,6 +81,10 @@ export function runtime(t) {
   function session(userId) {
     const load = loader({
       'cloudflare:workers': { env },
+      // Substitute only Vite's ?url wrapper, keeping the real PDF.js worker.
+      'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url': { default: pathToFileURL(
+        require.resolve('pdfjs-dist/legacy/build/pdf.worker.min.mjs')
+      ).href },
       '@/app/chatgpt-auth': {
         async getChatGPTUser() {
           return userId ? {userId, displayName:userId, email:userId+'@example.test'} : null

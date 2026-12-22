@@ -30,9 +30,14 @@ class SourceExtractor {
   }
 
   private async pdf(data: Uint8Array) {
+    // Both realms need the compatibility build. The worker fingerprints every
+    // document using Uint8Array.toHex, which older browsers do not provide.
     const [pdfjs, worker] = await Promise.all([
-      import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')
-    ])
+      import('pdfjs-dist/legacy/build/pdf.mjs'),
+      import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')
+    ]).catch(() => {
+      throw new SourceError('Không tải được bộ đọc PDF. Kiểm tra kết nối và tải lại trang.')
+    })
     pdfjs.GlobalWorkerOptions.workerSrc = worker.default
     const job = pdfjs.getDocument({ data, isEvalSupported: false, useSystemFonts: true })
     try {
@@ -40,15 +45,13 @@ class SourceExtractor {
       checkLimits(pdf.numPages, 0)
       for (let index = 1; index <= pdf.numPages; index++) {
         const page = await pdf.getPage(index)
-        const { items } = await page.getTextContent()
-        this.add(items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join(''))
-        page.cleanup()
+        try {
+          const { items } = await page.getTextContent()
+          this.add(items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join(''))
+        } finally {
+          page.cleanup()
+        }
       }
-    } catch (error) {
-      if (error instanceof Error && error.name === 'PasswordException') {
-        throw new SourceError('PDF có mật khẩu. Hãy tải bản không khóa.')
-      }
-      throw error
     } finally {
       await job.destroy()
     }
@@ -104,7 +107,20 @@ class SourceExtractor {
       return this.pages
     } catch (error) {
       if (error instanceof SourceError) throw error
-      throw new SourceError('Không đọc được ' + file.name + '. Hãy kiểm tra định dạng hoặc xuất sang PDF có lớp văn bản.')
+      if (ext === 'pdf') {
+        const {name, message} = error instanceof Error ? error : {name: '', message: ''}
+        if (name === 'PasswordException') {
+          throw new SourceError('PDF có mật khẩu. Hãy tải bản không khóa.')
+        }
+        if (name === 'InvalidPDFException' || name === 'FormatError') {
+          throw new SourceError('Tệp ' + file.name + ' bị hỏng hoặc không đúng định dạng PDF. Hãy tải lại bản gốc.')
+        }
+        if (/worker|toHex|Promise\.try|dynamically imported/i.test(message)) {
+          throw new SourceError('Bộ đọc PDF không khởi động được trên trình duyệt này. Hãy tải lại trang hoặc cập nhật trình duyệt.')
+        }
+        throw new SourceError('Lỗi xử lý PDF ' + file.name + '. Hãy tải lại trang và thử lại.')
+      }
+      throw new SourceError('Không đọc được ' + file.name + '. Hãy kiểm tra định dạng tệp.')
     }
   }
 }
