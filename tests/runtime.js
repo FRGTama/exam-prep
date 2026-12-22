@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url)
 
 // Run the actual TypeScript modules, resolving the app alias and injecting only
 // platform boundaries. Never load code or file names from an uploaded document.
-function loader(mocks) {
+export function loader(mocks) {
   const cache = new Map()
   function load(id, from = root) {
     if (Object.hasOwn(mocks, id)) return mocks[id]
