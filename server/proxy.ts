@@ -1,6 +1,5 @@
 import { openaiCredentials } from '@openai-oauth/react/server'
-import { createOpenAIOAuth } from '@openai-oauth/ai-sdk'
-import { generateText } from 'ai'
+import { requestTutor } from './tutor-transport'
 import { z } from 'zod'
 import { sourcePages } from '@/server/files'
 import { loadPrefs } from '@/server/workspace'
@@ -183,7 +182,7 @@ export class TutorProxy {
   async run() {
     let credentials: ReturnType<typeof openaiCredentials>
     try {
-      credentials = openaiCredentials(this.req, { instructions })
+      credentials = openaiCredentials(this.req)
     } catch {
       return fail('Hãy kết nối ChatGPT trong Cài đặt rồi thử lại.', 401)
     }
@@ -228,33 +227,19 @@ export class TutorProxy {
         body,
       })),
     })
-    const model = createOpenAIOAuth(credentials)('gpt-5.4-mini')
-    let result
+    let reply
     try {
-      result = await generateText({
-        model,
-        system: instructions + '\n' + formats[kind],
+      reply = await requestTutor(
+        credentials,
+        instructions + '\n' + formats[kind],
         prompt,
-        maxRetries: 0,
-        providerOptions: { openai: { reasoningEffort: 'low', store: false } },
-        abortSignal: AbortSignal.timeout(100000),
-      })
-    } catch (e) {
-      const status = (e as { statusCode?: number })?.statusCode
-      if (status === 401 || status === 403)
-        return fail(
-          'ChatGPT từ chối kết nối. Kiểm tra quyền và kết nối lại trong Cài đặt.',
-          401,
-        )
-      if (status === 429)
-        return fail('Đã chạm giới hạn sử dụng AI. Vui lòng thử lại sau.', 429)
-      return fail(
-        'ChatGPT chưa trả lời. Kiểm tra kết nối hoặc thử lại sau.',
-        502,
       )
+    } catch (error) {
+      if (error instanceof Response) return error
+      throw error
     }
     try {
-      const data = parseTutorOutput(kind, result.text, snippets)
+      const data = parseTutorOutput(kind, reply, snippets)
       if (!data)
         return fail(
           'Các trích đoạn chưa đủ căn cứ. Hãy dùng tài liệu chi tiết hơn hoặc hỏi sát chủ đề bài.',
